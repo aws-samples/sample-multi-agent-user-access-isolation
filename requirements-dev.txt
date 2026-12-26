@@ -1,0 +1,6 @@
+# For tests and the attack matrix only. A deployment needs none of this.
+-r web/api/requirements.txt
+bedrock-agentcore==1.30.0
+httpx
+mcp==2.4.1
+pytest

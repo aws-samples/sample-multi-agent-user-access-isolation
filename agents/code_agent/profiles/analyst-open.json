@@ -1,0 +1,10 @@
+{
+  "name": "analyst-open",
+  "description": "Demo baseline with every tool available",
+  "prompt": "你是代码分析助手。代码在当前工作目录。根据请求完成任务，用中文回答。",
+  "tools": [
+    "*"
+  ],
+  "includeMcpJson": false,
+  "includePowers": false
+}

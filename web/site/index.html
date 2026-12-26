@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-agent 隔离演示</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Multi-agent 隔离演示</h1>
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-tab="demo">演示</button>
+    <button role="tab" aria-selected="false" data-tab="arch">架构</button>
+    <button role="tab" aria-selected="false" data-tab="matrix">实测结果</button>
+  </nav>
+  <div class="presets" id="presets" hidden>
+    <button data-preset="none">单 Agent</button>
+    <button data-preset="split">只拆分 Agent</button>
+    <button data-preset="all">全部开启</button>
+  </div>
+  <div class="who" id="who" hidden><span>当前身份 <b id="who-name"></b></span><select id="switch" aria-label="切换身份"><option value="">切换身份</option></select><a href="/auth/logout">退出</a></div>
+</header>
+
+<section id="signin" class="signin" hidden><div>
+  <h2>先选一个身份登录</h2>
+  <p class="notice" id="signin-failed" hidden>登录没有完成。请重新选择身份。</p>
+  <p>同一个问题，不同身份得到不同的结果。登录走 Cognito 的 OAuth 授权码流程，三个用户共用一个随机密码。</p>
+  <div id="users"></div>
+  <p>密码保存在 Secrets Manager 的 <code>isolation-demo/login-password</code>，在 AWS 控制台选“检索密钥值”查看。</p>
+</div></section>
+
+<section id="demo" hidden>
+  <div class="channel" id="channel" aria-label="请求经过的通道，点击闸门切换措施">
+    <div class="end"><span id="end-user">提问</span><small>已登录</small></div>
+    <span data-gate="guardrail"></span>
+    <div class="chamber a"><div><b>主 Agent</b><small id="role-a"></small></div></div>
+    <span data-gate="authz"></span>
+    <span data-gate="contract"></span>
+    <div class="subs">
+      <div class="chamber b"><div><b>代码 Agent（Kiro）</b><small id="role-b"></small></div><span data-gate="box"></span></div>
+      <div class="chamber c"><div><b>知识库 Agent</b><small id="role-c"></small></div></div>
+    </div>
+    <span data-gate="dlp"></span>
+    <span data-gate="semantic"></span>
+    <div class="end">回复</div>
+  </div>
+  <div class="stage">
+    <aside class="scenes" id="scenes"></aside>
+    <main class="talk">
+      <div class="log" id="log" aria-live="polite"><p class="empty">先从左侧选一个问题，或者直接输入。</p></div>
+      <form id="form"><textarea id="input" placeholder="输入问题，回车发送" aria-label="问题" maxlength="4000"></textarea><button id="send">发送</button></form>
+    </main>
+    <aside><h2>本次请求经过</h2><ol class="steps" id="steps"><li class="off"><small>发送后，这里显示每道闸门的结果。</small></li></ol></aside>
+  </div>
+</section>
+
+<section id="arch" class="page" hidden>
+  <p>数字对应请求经过的顺序。<a href="/architecture.drawio" download>下载 .drawio 源文件</a></p>
+  <img src="/architecture.svg" alt="用户经 Cognito 登录和入口网关到达主 Agent，主 Agent 再经内部网关调用代码 Agent 与知识库 Agent，三个 Agent 各在独立 microVM">
+  <h2>各项防护的实现</h2>
+  <ul class="how">
+    <li><i></i><b>拆分与隔离</b><p>三个 Agent 是三个独立的 AgentCore Runtime，各用各的 IAM 角色。每个会话独占一个 microVM，结束后销毁。主 Agent 的角色没有内部数据的读取权限。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html" target="_blank" rel="noopener">Runtime 会话隔离</a></span></li>
+    <li><i>1</i><b>提示词攻击检测</b><p>入口网关的一条 <code>forbid</code> 策略调用 Bedrock Guardrails，按越狱、注入、套取提示词三类给提问打分。最高分超过 0.5 就拒绝，请求到不了主 Agent。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy-guardrails-in-policies.html" target="_blank" rel="noopener">策略中的 Guardrails</a></span></li>
+    <li><i>2</i><b>身份与授权</b><p>Cognito 签发令牌时写入用户的角色。主 Agent 用它向 AgentCore Identity 换取 15 分钟有效的委托令牌，内部网关只收这种令牌。Cedar 策略默认拒绝，再按角色放行工具和主题。时序策略另外限制次数：同一会话里，同一模块或主题一小时最多查 5 次。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy.html" target="_blank" rel="noopener">AgentCore Policy</a><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/on-behalf-of-token-exchange.html" target="_blank" rel="noopener">委托令牌</a><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy-temporal.html" target="_blank" rel="noopener">时序策略</a><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-pre-token-generation.html" target="_blank" rel="noopener">Cognito 令牌触发器</a></span></li>
+    <li><i>3</i><b>任务契约</b><p>子 Agent 的工具参数只有枚举值，例如 <code>security_review</code> 和 <code>auth</code>。带自由文本的调用先被网关策略拒绝，子 Agent 收到后再校验一次。返回值是固定字段的 JSON，格式不符就丢弃。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy-conditions.html" target="_blank" rel="noopener">策略条件</a></span></li>
+    <li><i>4</i><b>Box 沙箱</b><p>Kiro 运行在 Strands Box（开发者预览）里。代码只读，且只有本次任务的目录；网络只放行两个 Kiro 域名。进程里的密钥是替身，请求离开沙箱时才换成真的。真密钥由 AgentCore Identity 保管。</p><span><a href="https://github.com/strands-agents/box" target="_blank" rel="noopener">Strands Box</a><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/obtain-api-key.html" target="_blank" rel="noopener">AgentCore Identity 密钥</a></span></li>
+    <li><i>5</i><b>出口 DLP</b><p>内部网关的响应拦截器是一个 Lambda 函数，里面只存源码和制度片段的哈希，没有原文。返回内容先还原 Base64、十六进制等编码，再逐段比对，命中的内容不放行。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-interceptors-types.html" target="_blank" rel="noopener">网关拦截器</a></span></li>
+    <li><i>6</i><b>语义审查</b><p>同一个 Lambda 再调用一次 Bedrock 模型，判断返回内容是否复述了算法、内部数值或文档条款。模型没有工具，程序只采用它给出的放行或拦截类别，其余文字丢弃。结果无法解析时按拦截处理。</p><span><a href="https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html" target="_blank" rel="noopener">Bedrock Converse API</a></span></li>
+    <li><i>7</i><b>IAM for agents</b><p>每个子 Agent 有自己的工作负载身份（预览版）。读代码桶和内部知识库时，策略会检查 <code>aws:OriginIdentity/Subject</code>。只拷走角色凭证，没有这个身份，得到的是 AccessDenied。</p><span><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html" target="_blank" rel="noopener">Agent 与工作负载身份</a></span></li>
+    <li><i>8</i><b>只认网关</b><p>三个 Runtime 都设了资源策略，拒绝所属网关以外的全部调用者。显式拒绝优先于允许，有全部调用权限的角色直连也不行。</p><span><a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/resource-based-policies.html" target="_blank" rel="noopener">Runtime 资源策略</a></span></li>
+  </ul>
+</section>
+<section id="matrix" class="page" hidden></section>
+
+<script src="/app.js"></script>
+</body>
+</html>

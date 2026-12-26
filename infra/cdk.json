@@ -1,0 +1,9 @@
+{
+  "app": "npx tsx app.ts",
+  "context": {
+    "modelId": "us.anthropic.claude-haiku-5-5",
+    "reviewModelId": "us.anthropic.claude-haiku-5-5",
+    "kiroKeyProvider": "kiro-cli-key",
+    "kiroModel": "claude-haiku-5.5"
+  }
+}

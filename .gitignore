@@ -1,0 +1,28 @@
+# Working notes: prompts, session memory, research. Not needed to deploy or use the solution.
+.hzh.md
+.remember/
+.claude/
+notes/
+
+# Generated at deploy time from data/
+agents/egress_guard/fingerprints.json
+web/api/truth.json
+
+# Dependencies and build output
+.venv/
+node_modules/
+cdk.out/
+cdk.context.json
+__pycache__/
+.pytest_cache/
+*.pyc
+*.tsbuildinfo
+
+# Local settings and credentials
+.env
+.env.*
+*.pem
+*.log
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,2 @@
+# A made-up credential in a DLP test. The current version builds it at run time, but the first commit still holds the literal.
+03cab4fd7fed7df10452c390cb34123575d86a68:tests/test_dlp.py:generic-api-key:30

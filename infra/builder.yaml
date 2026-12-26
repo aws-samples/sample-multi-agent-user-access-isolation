@@ -1,0 +1,206 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Builds the container images of the multi-agent isolation demo and deploys it with AWS CDK
+
+# deploy.sh changes only the parameters it is given, so a later run keeps the earlier settings.
+Parameters:
+  DomainName:
+    Type: String
+    Default: ""
+  HostedZoneId:
+    Type: String
+    Default: ""
+  HostedZoneName:
+    Type: String
+    Default: ""
+  CertificateArn:
+    Type: String
+    Default: ""
+  DemoSwitches:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+
+Resources:
+  Source:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-source, Status: Enabled, ExpirationInDays: 7 }
+
+  SourcePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Source
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Source.Arn, !Sub "${Source.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 30 }
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Source.Arn}/*"
+              - Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !GetAtt Source.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              # CDK deploys through the roles that its bootstrap created.
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cdk-hnb659fds-*"
+              # From here on: needed once per account and Region, for `cdk bootstrap`. It creates the CDKToolkit stack with the
+              # permissions of this role. The actions are the calls of the pinned CDK CLI, plus what CloudFormation's resource
+              # schemas list for creating, reading and rolling back the resources in `npx cdk bootstrap --show-template`.
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DeleteStack # an earlier attempt that failed
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeEvents
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:ListStackResources
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/CDKToolkit/*"
+              - Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:ListRoleTags
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cdk-hnb659fds-*"
+              - Effect: Allow
+                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cdk-hnb659fds-*"
+                Condition: # the three managed policies in the bootstrap template
+                  ArnEquals:
+                    iam:PolicyARN:
+                      - !Sub "arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess"
+                      - !Sub "arn:${AWS::Partition}:iam::aws:policy/AWSCloudFormationReadOnlyAccess"
+                      - !Sub "arn:${AWS::Partition}:iam::aws:policy/ReadOnlyAccess"
+              - Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:DeleteBucketPolicy
+                  - s3:GetBucket* # settings of the bucket. Its objects are not in the resource.
+                  - s3:Get*Configuration
+                  - s3:ListBucket
+                  - s3:ListTagsForResource
+                  - s3:PutBucketAcl
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketTagging
+                  - s3:PutBucketVersioning
+                  - s3:PutEncryptionConfiguration
+                  - s3:PutLifecycleConfiguration
+                  - s3:TagResource
+                Resource: !Sub "arn:${AWS::Partition}:s3:::cdk-hnb659fds-assets-${AWS::AccountId}-${AWS::Region}"
+              - Effect: Allow
+                Action:
+                  - ecr:CreateRepository
+                  - ecr:DeleteRepository
+                  - ecr:DescribeRepositories
+                  - ecr:GetLifecyclePolicy
+                  - ecr:GetRepositoryPolicy
+                  - ecr:ListTagsForResource
+                  - ecr:PutImageTagMutability
+                  - ecr:PutLifecyclePolicy
+                  - ecr:SetRepositoryPolicy
+                  - ecr:TagResource
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/cdk-hnb659fds-*"
+              - Effect: Allow
+                Action:
+                  - ssm:AddTagsToResource
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter # also how the build finds out whether the account is bootstrapped
+                  - ssm:GetParameters
+                  - ssm:ListTagsForResource
+                  - ssm:PutParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cdk-bootstrap/hnb659fds/*"
+
+  Project:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: isolation-demo-deploy
+      Description: Deploys the multi-agent isolation demo
+      ServiceRole: !GetAtt Role.Arn
+      TimeoutInMinutes: 60
+      ConcurrentBuildLimit: 1
+      Source:
+        Type: S3
+        Location: !Sub "${Source}/source.zip"
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions: { nodejs: 24 }
+              commands:
+                - cd infra && npm ci --silent --no-audit --no-fund
+            pre_build:
+              commands:
+                # An account that already uses CDK keeps its bootstrap as it is.
+                - aws ssm get-parameter --name /cdk-bootstrap/hnb659fds/version > /dev/null 2>&1 || npx cdk bootstrap "aws://$ACCOUNT/$AWS_REGION"
+            build:
+              commands:
+                - >-
+                  npx cdk deploy --require-approval never --progress events
+                  -c "domainName=$DOMAIN_NAME" -c "hostedZoneId=$HOSTED_ZONE_ID" -c "hostedZoneName=$HOSTED_ZONE_NAME"
+                  -c "certificateArn=$CERTIFICATE_ARN" -c "demo=$DEMO_SWITCHES"
+      Artifacts: { Type: NO_ARTIFACTS }
+      Environment:
+        Type: ARM_CONTAINER
+        ComputeType: BUILD_GENERAL1_LARGE
+        Image: aws/codebuild/amazonlinux-aarch64-standard:4.0
+        PrivilegedMode: true # builds container images
+        EnvironmentVariables:
+          - { Name: ACCOUNT, Value: !Ref AWS::AccountId }
+          - { Name: DOMAIN_NAME, Value: !Ref DomainName }
+          - { Name: HOSTED_ZONE_ID, Value: !Ref HostedZoneId }
+          - { Name: HOSTED_ZONE_NAME, Value: !Ref HostedZoneName }
+          - { Name: CERTIFICATE_ARN, Value: !Ref CertificateArn }
+          - { Name: DEMO_SWITCHES, Value: !Ref DemoSwitches }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref Logs }
+
+Outputs:
+  SourceBucket: { Value: !Ref Source }
+  Project: { Value: !Ref Project }
+  LogGroup: { Value: !Ref Logs }
